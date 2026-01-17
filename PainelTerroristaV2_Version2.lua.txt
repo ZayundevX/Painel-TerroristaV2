@@ -1,0 +1,477 @@
+-- Painel Terrorista V2 🎰 (versão atualizada)
+-- Coloque este LocalScript em StarterPlayerScripts ou StarterGui (como LocalScript)
+-- Alterações pedidas:
+-- - Fundo em amarelo -> preto com fade (UIGradient)
+-- - Removedo o botão "Bring"
+-- - "Kick" é VISUAL, pode ser usado apenas 1 vez por pessoa selecionada e não pode ser usado contra si próprio
+-- - A lista de jogadores começa fechada; há um botão para abrir/fechar a lista
+-- - "View Player" pode ser clicado repetidamente (toggle on/off quantas vezes o usuário quiser)
+-- - GUI totalmente móvel e com botão "X" para fechar (que restaura visuais alterados)
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+
+local localPlayer = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+
+-- Estado local por UserId
+local states = {} -- [userId] = { kicked = bool }
+local kickedOnce = {} -- [userId] = true se já usou Kick nesse alvo (não pode reaplicar)
+
+-- Helper: pegar character e humanoid
+local function getCharacterAndHumanoid(player)
+	if not player then return nil, nil end
+	local char = player.Character
+	if not char then return nil, nil end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	return char, hum
+end
+
+-- Aplica LocalTransparencyModifier a todas as partes do personagem (valor 0..1)
+local function setLocalTransparencyForCharacter(char, value)
+	if not char then return end
+	for _, obj in ipairs(char:GetDescendants()) do
+		if obj:IsA("BasePart") then
+			pcall(function()
+				obj.LocalTransparencyModifier = value
+			end)
+		end
+	end
+end
+
+-- Aplica o "Kick" visual (torna invisível apenas para o jogador local)
+local function applyVisualKickToPlayer(targetPlayer)
+	if not targetPlayer then return end
+	local userId = targetPlayer.UserId
+	states[userId] = states[userId] or {}
+	if states[userId].kicked then return end
+
+	local char, _ = getCharacterAndHumanoid(targetPlayer)
+	if char then
+		setLocalTransparencyForCharacter(char, 1)
+	end
+
+	states[userId].kicked = true
+	kickedOnce[userId] = true
+end
+
+-- Restaura efeito visual (usado ao fechar GUI / cleanup)
+local function removeVisualKickFromPlayer(targetPlayer)
+	if not targetPlayer then return end
+	local userId = targetPlayer.UserId
+	local s = states[userId]
+	if not s or not s.kicked then return end
+
+	local char, _ = getCharacterAndHumanoid(targetPlayer)
+	if char then
+		setLocalTransparencyForCharacter(char, 0)
+	end
+
+	s.kicked = false
+end
+
+-- Limpa estado quando jogador sai
+Players.PlayerRemoving:Connect(function(plr)
+	local uid = plr.UserId
+	if states[uid] and states[uid].kicked then
+		-- restaura localmente (melhor esforço)
+		local char = plr.Character
+		if char then
+			pcall(function() setLocalTransparencyForCharacter(char, 0) end)
+		end
+	end
+	states[uid] = nil
+	kickedOnce[uid] = nil
+end)
+
+-- Spectate (real) - toggle
+local spectating = {
+	active = false,
+	targetUserId = nil
+}
+
+local function startSpectating(targetPlayer)
+	if not targetPlayer then return end
+	local char, hum = getCharacterAndHumanoid(targetPlayer)
+	if not char or not hum then return end
+
+	camera.CameraSubject = hum
+	camera.CameraType = Enum.CameraType.Custom
+	spectating.active = true
+	spectating.targetUserId = targetPlayer.UserId
+end
+
+local function stopSpectating()
+	if localPlayer and localPlayer.Character then
+		local myHum = localPlayer.Character:FindFirstChildOfClass("Humanoid")
+		if myHum then
+			camera.CameraSubject = myHum
+			camera.CameraType = Enum.CameraType.Custom
+		end
+	end
+	spectating.active = false
+	spectating.targetUserId = nil
+end
+
+local function toggleSpectate(targetPlayer)
+	if not targetPlayer then return end
+	if spectating.active and spectating.targetUserId == targetPlayer.UserId then
+		stopSpectating()
+	else
+		startSpectating(targetPlayer)
+	end
+end
+
+-- Construir GUI
+local function buildGui()
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = "PainelTerroristaV2"
+	screenGui.ResetOnSpawn = false
+	screenGui.Parent = localPlayer:WaitForChild("PlayerGui")
+	screenGui.IgnoreGuiInset = true
+
+	local main = Instance.new("Frame")
+	main.Name = "Main"
+	main.Size = UDim2.new(0.3, 0, 0.4, 0) -- 3:4
+	main.Position = UDim2.new(0.35, 0, 0.3, 0)
+	main.BackgroundColor3 = Color3.fromRGB(255, 221, 51) -- base amarelo (UIGradient applied para fade p/ preto)
+	main.BorderSizePixel = 0
+	main.Parent = screenGui
+	main.Active = true
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 8)
+	corner.Parent = main
+
+	-- Gradiente amarelo -> preto
+	local uiGradient = Instance.new("UIGradient")
+	uiGradient.Color = ColorSequence.new{
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 221, 51)), -- amarelo
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(10, 10, 10)) -- preto
+	}
+	uiGradient.Rotation = 90
+	uiGradient.Parent = main
+
+	-- Header
+	local header = Instance.new("Frame")
+	header.Name = "Header"
+	header.Size = UDim2.new(1, 0, 0, 36)
+	header.BackgroundTransparency = 1
+	header.Parent = main
+
+	local title = Instance.new("TextLabel")
+	title.Name = "Title"
+	title.Size = UDim2.new(0.85, 0, 1, 0)
+	title.Position = UDim2.new(0, 8, 0, 0)
+	title.BackgroundTransparency = 1
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.TextYAlignment = Enum.TextYAlignment.Center
+	title.Font = Enum.Font.SourceSansBold
+	title.TextSize = 18
+	title.TextColor3 = Color3.fromRGB(225, 225, 225)
+	title.Text = "Painel Terrorista V2 🎰"
+	title.Parent = header
+
+	local closeBtn = Instance.new("TextButton")
+	closeBtn.Name = "Close"
+	closeBtn.Size = UDim2.new(0, 30, 0, 24)
+	closeBtn.Position = UDim2.new(1, -36, 0, 6)
+	closeBtn.BackgroundColor3 = Color3.fromRGB(200, 60, 60)
+	closeBtn.Text = "X"
+	closeBtn.Font = Enum.Font.SourceSansBold
+	closeBtn.TextSize = 18
+	closeBtn.TextColor3 = Color3.fromRGB(255,255,255)
+	closeBtn.Parent = header
+	closeBtn.AutoButtonColor = true
+	closeBtn.BorderSizePixel = 0
+
+	-- Botão para abrir/fechar a lista
+	local toggleListBtn = Instance.new("TextButton")
+	toggleListBtn.Name = "ToggleList"
+	toggleListBtn.Size = UDim2.new(0.5, -12, 0, 30)
+	toggleListBtn.Position = UDim2.new(0, 8, 0, 44)
+	toggleListBtn.BackgroundColor3 = Color3.fromRGB(40,40,40)
+	toggleListBtn.BorderSizePixel = 0
+	toggleListBtn.Text = "Abrir Lista"
+	toggleListBtn.Font = Enum.Font.SourceSans
+	toggleListBtn.TextSize = 14
+	toggleListBtn.TextColor3 = Color3.fromRGB(230,230,230)
+	toggleListBtn.Parent = main
+	local toggleCorner = Instance.new("UICorner") toggleCorner.Parent = toggleListBtn
+
+	-- Label informativo
+	local infoLabel = Instance.new("TextLabel")
+	infoLabel.Name = "Info"
+	infoLabel.Size = UDim2.new(0.5, -12, 0, 30)
+	infoLabel.Position = UDim2.new(0.5, 4, 0, 44)
+	infoLabel.BackgroundTransparency = 1
+	infoLabel.Font = Enum.Font.SourceSans
+	infoLabel.TextSize = 13
+	infoLabel.TextColor3 = Color3.fromRGB(240,240,240)
+	infoLabel.TextXAlignment = Enum.TextXAlignment.Left
+	infoLabel.Text = "Selecione um jogador"
+	infoLabel.Parent = main
+
+	-- ScrollingFrame para lista (inicialmente fechado / invisível)
+	local scroll = Instance.new("ScrollingFrame")
+	scroll.Name = "PlayerList"
+	scroll.Size = UDim2.new(1, -16, 0, 0) -- altura 0 para começar fechado
+	scroll.Position = UDim2.new(0, 8, 0, 80)
+	scroll.BackgroundTransparency = 1
+	scroll.BorderSizePixel = 0
+	scroll.CanvasSize = UDim2.new(0,0,0,0)
+	scroll.Parent = main
+	scroll.ScrollBarThickness = 6
+	scroll.Visible = false
+
+	local uiList = Instance.new("UIListLayout")
+	uiList.Parent = scroll
+	uiList.SortOrder = Enum.SortOrder.LayoutOrder
+	uiList.Padding = UDim.new(0, 4)
+
+	-- Área de botões (Kick + View Player)
+	local buttonsFrame = Instance.new("Frame")
+	buttonsFrame.Name = "ButtonsFrame"
+	buttonsFrame.Size = UDim2.new(1, -16, 0, 110)
+	buttonsFrame.Position = UDim2.new(0, 8, 1, -130)
+	buttonsFrame.BackgroundTransparency = 1
+	buttonsFrame.Parent = main
+
+	local function makeActionButton(name, y)
+		local btn = Instance.new("TextButton")
+		btn.Name = name
+		btn.Size = UDim2.new(1, 0, 0, 34)
+		btn.Position = UDim2.new(0, 0, 0, y)
+		btn.BackgroundColor3 = Color3.fromRGB(45,45,45)
+		btn.BorderSizePixel = 0
+		btn.TextColor3 = Color3.fromRGB(220,220,220)
+		btn.Font = Enum.Font.SourceSans
+		btn.TextSize = 16
+		btn.Text = name
+		btn.Parent = buttonsFrame
+		local btnCorner = Instance.new("UICorner")
+		btnCorner.Parent = btn
+		return btn
+	end
+
+	local kickBtn = makeActionButton("Kick", 0)
+	local viewBtn = makeActionButton("View Player", 40)
+
+	-- Seleção atual
+	local selectedPlayer = nil
+	local selectedButton = nil
+
+	local function clearSelectionVisual()
+		if selectedButton and selectedButton.Parent then
+			selectedButton.BackgroundColor3 = Color3.fromRGB(45,45,45)
+		end
+		selectedButton = nil
+		selectedPlayer = nil
+		infoLabel.Text = "Selecione um jogador"
+		-- desativar botões se nada selecionado
+		kickBtn.Active = false
+		kickBtn.BackgroundColor3 = Color3.fromRGB(80,80,80)
+		viewBtn.Active = false
+		viewBtn.BackgroundColor3 = Color3.fromRGB(80,80,80)
+	end
+
+	local function updateActionButtonsForSelection(player)
+		-- Atualiza o estado dos botões com base na seleção
+		if not player then
+			clearSelectionVisual()
+			return
+		end
+
+		-- View sempre disponível (toggle)
+		viewBtn.Active = true
+		viewBtn.BackgroundColor3 = Color3.fromRGB(45,45,45)
+
+		-- Kick só se não for si próprio e se ainda não foi usado nesse player
+		if player.UserId == localPlayer.UserId then
+			kickBtn.Active = false
+			kickBtn.BackgroundColor3 = Color3.fromRGB(80,80,80)
+		else
+			if kickedOnce[player.UserId] then
+				kickBtn.Active = false
+				kickBtn.BackgroundColor3 = Color3.fromRGB(120,40,40) -- usado (indicar visualmente)
+			else
+				kickBtn.Active = true
+				kickBtn.BackgroundColor3 = Color3.fromRGB(45,45,45)
+			end
+		end
+	end
+
+	local function setSelectionTo(button, player)
+		if selectedButton and selectedButton.Parent then
+			selectedButton.BackgroundColor3 = Color3.fromRGB(45,45,45)
+		end
+		selectedButton = button
+		selectedPlayer = player
+		if selectedButton and selectedButton.Parent then
+			selectedButton.BackgroundColor3 = Color3.fromRGB(70,70,120)
+		end
+		infoLabel.Text = "Selecionado: " .. player.Name
+		updateActionButtonsForSelection(player)
+	end
+
+	-- Popula a lista de jogadores
+	local function refreshPlayerList()
+		-- Limpa botões existentes
+		for _, child in ipairs(scroll:GetChildren()) do
+			if child:IsA("TextButton") then
+				child:Destroy()
+			end
+		end
+
+		for _, pl in ipairs(Players:GetPlayers()) do
+			local btn = Instance.new("TextButton")
+			btn.Name = "Player_" .. pl.UserId
+			btn.Size = UDim2.new(1, 0, 0, 32)
+			btn.BackgroundColor3 = Color3.fromRGB(45,45,45)
+			btn.BorderSizePixel = 0
+			btn.Text = pl.Name
+			btn.TextColor3 = Color3.fromRGB(230,230,230)
+			btn.Font = Enum.Font.SourceSans
+			btn.TextSize = 14
+			btn.Parent = scroll
+
+			btn.MouseButton1Click:Connect(function()
+				setSelectionTo(btn, pl)
+			end)
+		end
+
+		-- Atualiza CanvasSize
+		local contentY = uiList.AbsoluteContentSize.Y
+		scroll.CanvasSize = UDim2.new(0, 0, 0, contentY + 8)
+	end
+
+	-- Inicial: lista não visível
+	refreshPlayerList()
+
+	-- Toggle abrir/fechar lista
+	local listOpen = false
+	toggleListBtn.MouseButton1Click:Connect(function()
+		listOpen = not listOpen
+		if listOpen then
+			scroll.Visible = true
+			-- ajustar altura para mostrar (limite ~160)
+			local desiredHeight = math.clamp(uiList.AbsoluteContentSize.Y + 8, 0, 160)
+			scroll.Size = UDim2.new(1, -16, 0, desiredHeight)
+			toggleListBtn.Text = "Fechar Lista"
+		else
+			scroll.Visible = false
+			scroll.Size = UDim2.new(1, -16, 0, 0)
+			toggleListBtn.Text = "Abrir Lista"
+		end
+	end)
+
+	-- Atualiza quando jogadores entrarem/saírem
+	Players.PlayerAdded:Connect(function()
+		refreshPlayerList()
+	end)
+	Players.PlayerRemoving:Connect(function()
+		refreshPlayerList()
+	end)
+
+	-- Ações dos botões
+	kickBtn.MouseButton1Click:Connect(function()
+		if not selectedPlayer then return end
+		-- não pode kickar a si mesmo
+		if selectedPlayer.UserId == localPlayer.UserId then
+			return
+		end
+		-- só 1 vez por pessoa
+		if kickedOnce[selectedPlayer.UserId] then
+			return
+		end
+		-- aplicar kick visual
+		applyVisualKickToPlayer(selectedPlayer)
+		-- desativar o botão para esse alvo
+		kickBtn.Active = false
+		kickBtn.BackgroundColor3 = Color3.fromRGB(120,40,40)
+	end)
+
+	viewBtn.MouseButton1Click:Connect(function()
+		if not selectedPlayer then return end
+		-- toggle spectate (pode clicar várias vezes)
+		toggleSpectate(selectedPlayer)
+		-- ajustar cor do botão para indicar estado
+		if spectating.active and spectating.targetUserId == selectedPlayer.UserId then
+			viewBtn.BackgroundColor3 = Color3.fromRGB(70,120,70) -- ativo
+		else
+			viewBtn.BackgroundColor3 = Color3.fromRGB(45,45,45) -- inativo
+		end
+	end)
+
+	-- Inicialmente desativar botões até seleção
+	clearSelectionVisual()
+
+	-- Dragging (touch + mouse)
+	local dragging = false
+	local dragInput = nil
+	local dragStart = nil
+	local startPos = nil
+
+	local function updateDrag(input)
+		local delta = input.Position - dragStart
+		main.Position = UDim2.new(
+			math.clamp(startPos.X.Scale + delta.X / screenGui.AbsoluteSize.X, 0, 1),
+			startPos.X.Offset + delta.X,
+			math.clamp(startPos.Y.Scale + delta.Y / screenGui.AbsoluteSize.Y, 0, 1),
+			startPos.Y.Offset + delta.Y
+		)
+	end
+
+	main.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = true
+			dragStart = input.Position
+			startPos = main.Position
+			dragInput = input
+		end
+	end)
+
+	main.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if input == dragInput and dragging and dragStart and startPos then
+			updateDrag(input)
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input == dragInput then
+			dragging = false
+			dragInput = nil
+			dragStart = nil
+			startPos = nil
+		end
+	end)
+
+	-- Close button cleanup
+	closeBtn.MouseButton1Click:Connect(function()
+		-- restaurar quaisquer players que foram "kickados" localmente
+		for uid, st in pairs(states) do
+			if st and st.kicked then
+				local pl = Players:GetPlayerByUserId(uid)
+				if pl then
+					pcall(function() removeVisualKickFromPlayer(pl) end)
+				end
+			end
+		end
+		-- parar espectar se ativo
+		if spectating.active then
+			stopSpectating()
+		end
+		screenGui:Destroy()
+	end)
+
+	return screenGui
+end
+
+-- Executa
+buildGui()
